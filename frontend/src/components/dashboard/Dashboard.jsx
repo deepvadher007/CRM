@@ -22,7 +22,8 @@ const Dashboard = () => {
     budget: '',
     stage: '',
     lastContacted: '',
-    temperature: ''
+    temperature: '',
+    buildingName: ''
   });
   
   // UI state
@@ -199,7 +200,8 @@ const Dashboard = () => {
         budget: '',
         stage: '',
         lastContacted: '',
-        temperature: ''
+        temperature: '',
+        buildingName: ''
       });
 
       // Refresh data
@@ -228,7 +230,8 @@ const Dashboard = () => {
       budget: lead.budget || '',
       stage: lead.stage || '',
       lastContacted: lead.lastContacted ? new Date(lead.lastContacted).toISOString().split('T')[0] : '',
-      temperature: lead.temperature || ''
+      temperature: lead.temperature || '',
+      buildingName: lead.buildingName || ''
     });
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -276,7 +279,8 @@ const Dashboard = () => {
       budget: '',
       stage: '',
       lastContacted: '',
-      temperature: ''
+      temperature: '',
+      buildingName: ''
     });
     setDuplicateWarning('');
   };
@@ -589,6 +593,19 @@ const Dashboard = () => {
             </div>
 
             <div className="form-group">
+              <label htmlFor="buildingName">Project Name</label>
+              <input
+                type="text"
+                id="buildingName"
+                name="buildingName"
+                value={formData.buildingName}
+                onChange={handleChange}
+                placeholder="e.g., Serenity Satyam, Shilp Paradise"
+                disabled={loading}
+              />
+            </div>
+
+            <div className="form-group">
               <label htmlFor="stage">Stage</label>
               <select
                 id="stage"
@@ -796,6 +813,7 @@ const Dashboard = () => {
           <table className="leads-table">
             <thead>
               <tr>
+                <th className="col-actions col-sticky">Actions</th>
                 <th>Date</th>
                 <th>Name</th>
                 <th>Number</th>
@@ -804,6 +822,7 @@ const Dashboard = () => {
                 <th>Status</th>
                 <th className="col-requirement">Requirement</th>
                 <th className="col-budget">Budget</th>
+                <th className="col-project-name">Project Name</th>
                 <th className="col-stage">Stage</th>
                 <th className="col-last-contacted">Last Contacted</th>
                 <th className="col-temperature">Temperature</th>
@@ -813,19 +832,57 @@ const Dashboard = () => {
                 {user?.role === 'Admin' && <th>Assigned To</th>}
                 {user?.role === 'Admin' && <th>Assigned By</th>}
                 {user?.role !== 'Admin' && <th>Assigned By</th>}
-                <th>Actions</th>
               </tr>
             </thead>
             <tbody>
               {leads.length === 0 ? (
                 <tr>
-                  <td colSpan={user?.role === 'Admin' ? "17" : "15"} className="no-data">
+                  <td colSpan={user?.role === 'Admin' ? "18" : "16"} className="no-data">
                     No leads found. {filters.search || filters.status || filters.leadSource || filters.agent ? 'Try adjusting your filters.' : 'Add your first lead above!'}
                   </td>
                 </tr>
               ) : (
                 leads.map((lead) => (
                   <tr key={lead._id} id={`lead-${lead._id}`}>
+                    <td className="col-actions col-sticky actions-cell">
+                      <button className="btn-icon" onClick={() => handleEdit(lead)} title="Edit">
+                        ✏️
+                      </button>
+                      <button className="btn-icon btn-delete" onClick={() => handleDelete(lead._id)} title="Delete">
+                        🗑️
+                      </button>
+                      {user?.role === 'Admin' && (
+                        assigningLeadId === lead._id ? (
+                          <select
+                            className="assign-select"
+                            defaultValue=""
+                            onClick={(e) => e.stopPropagation()}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              handleAssignLead(lead._id, val === '' ? null : val);
+                            }}
+                          >
+                            <option value="" disabled>Select agent</option>
+                            <option value="">Unassign</option>
+                            {agents.map(agent => (
+                              <option key={agent._id} value={agent._id}>{agent.name}</option>
+                            ))}
+                          </select>
+                        ) : (
+                          <button
+                            className="btn-icon btn-assign"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              fetchAgents();
+                              setAssigningLeadId(lead._id);
+                            }}
+                            title="Assign"
+                          >
+                            👤
+                          </button>
+                        )
+                      )}
+                    </td>
                     <td>{formatDate(lead.date)}</td>
                     <td>{lead.name}</td>
                     <td>
@@ -865,6 +922,7 @@ const Dashboard = () => {
                     </td>
                     <td className="col-requirement">{lead.requirement || '-'}</td>
                     <td className="col-budget">{lead.budget || '-'}</td>
+                    <td className="col-project-name">{lead.buildingName || '-'}</td>
                     <td className="col-stage">
                       {lead.stage ? (
                         <span className={`stage-badge stage-${lead.stage.toLowerCase().replace(/\s+/g, '-')}`}>
@@ -890,47 +948,6 @@ const Dashboard = () => {
                     {user?.role !== 'Admin' && (
                       <td>{lead.assignedBy?.name || '-'}</td>
                     )}
-                    <td className="actions-cell">
-                      <button className="btn-icon" onClick={() => handleEdit(lead)} title="Edit">
-                        ✏️
-                      </button>
-                      <button className="btn-icon btn-delete" onClick={() => handleDelete(lead._id)} title="Delete">
-                        🗑️
-                      </button>
-                      {user?.role === 'Admin' && (
-                        assigningLeadId === lead._id ? (
-                          <select
-                            className="assign-select"
-                            defaultValue=""
-                            onClick={(e) => e.stopPropagation()}
-                            onChange={(e) => {
-                              const val = e.target.value;
-                              handleAssignLead(lead._id, val === '' ? null : val);
-                            }}
-                          >
-                            <option value="" disabled>Select agent</option>
-                            <option value="">Unassign</option>
-                            {agents.map(agent => (
-                              <option key={agent._id} value={agent._id}>{agent.name}</option>
-                            ))}
-                          </select>
-                        ) : (
-                          <button
-                            className="btn-icon btn-assign"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              // Refresh the agent list from the API right before
-                              // opening the dropdown so deleted agents never show.
-                              fetchAgents();
-                              setAssigningLeadId(lead._id);
-                            }}
-                            title="Assign"
-                          >
-                            👤
-                          </button>
-                        )
-                      )}
-                    </td>
                   </tr>
                 ))
               )}

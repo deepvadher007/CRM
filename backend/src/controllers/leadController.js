@@ -19,7 +19,7 @@ const createLead = async (req, res, next) => {
 
     const {
       date, name, number, leadFrom, leadSource, remark, status, followUpDate,
-      requirement, budget, stage, lastContacted, temperature
+      requirement, budget, stage, lastContacted, temperature, buildingName
     } = req.body;
 
     // Check for duplicate phone number
@@ -51,7 +51,8 @@ const createLead = async (req, res, next) => {
       budget: budget || '',
       stage: stage || '',
       lastContacted: lastContacted || null,
-      temperature: temperature || ''
+      temperature: temperature || '',
+      buildingName: buildingName || ''
     });
 
     await lead.save();
@@ -118,7 +119,8 @@ const getAllLeads = async (req, res, next) => {
       const searchCondition = {
         $or: [
           { name: { $regex: search, $options: 'i' } },
-          { number: { $regex: search, $options: 'i' } }
+          { number: { $regex: search, $options: 'i' } },
+          { buildingName: { $regex: search, $options: 'i' } }
         ]
       };
       if (query.$or) {
@@ -176,7 +178,7 @@ const updateLead = async (req, res, next) => {
     const { id } = req.params;
     const {
       date, name, number, leadFrom, leadSource, remark, status, followUpDate,
-      requirement, budget, stage, lastContacted, temperature
+      requirement, budget, stage, lastContacted, temperature, buildingName
     } = req.body;
 
     // Find lead with role-based filtering
@@ -216,6 +218,7 @@ const updateLead = async (req, res, next) => {
     if (stage !== undefined) lead.stage = stage;
     if (lastContacted !== undefined) lead.lastContacted = lastContacted || null;
     if (temperature !== undefined) lead.temperature = temperature;
+    if (buildingName !== undefined) lead.buildingName = buildingName;
 
     await lead.save();
 
