@@ -165,8 +165,10 @@ const ImportLeadsModal = ({ isOpen, onClose, onImportComplete }) => {
         {result && (
           <div className="import-result">
             <h3>Import Complete</h3>
-            <p>✅ <strong>Imported:</strong> {result.imported}</p>
-            <p>⚠️ <strong>Duplicates skipped:</strong> {result.duplicates}</p>
+            <p>✅ <strong>Newly created:</strong> {result.imported}</p>
+            <p>🔄 <strong>Existing leads updated:</strong> {result.updated ?? 0}</p>
+            <p>⏭️ <strong>Unchanged / skipped:</strong> {result.unchanged ?? 0}</p>
+            <p>⚠️ <strong>Duplicate rows in file:</strong> {result.duplicates}</p>
             <p>❌ <strong>Invalid rows:</strong> {result.invalid}</p>
             <p><strong>Total rows processed:</strong> {result.totalRows}</p>
           </div>

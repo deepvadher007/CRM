@@ -5,19 +5,97 @@ const { mapExcelRow } = require('../utils/excelMapper');
 const { validateRow } = require('../utils/rowValidator');
 
 /**
+ * Checks whether two values are "meaningfully different" for the purpose of
+ * deciding whether a lead needs updating. Treats '', null, and undefined as
+ * equivalent (all meaning "no value") so we don't flag a change just because
+ * one side uses null and the other uses an empty string.
+ */
+function isChanged(incoming, existing) {
+  const a = incoming == null ? '' : String(incoming).trim();
+  const b = existing == null ? '' : String(existing).trim();
+  return a !== b;
+}
+
+/**
+ * Builds an update object from an imported row, applying only the fields
+ * that:
+ *   (a) are present (non-empty) in the Excel row, AND
+ *   (b) are different from what is already stored.
+ *
+ * Fields that are empty/absent in the Excel row are intentionally omitted so
+ * we never overwrite meaningful data with a blank cell.
+ *
+ * Fields that control ownership / assignment / workflow state are NEVER
+ * overwritten by an import:
+ *   assignedTo, assignedBy, user, createdBy, status, followUpDate, leadSource
+ *
+ * @param {Object} mapped  - output of mapExcelRow
+ * @param {Object} existing - existing Mongoose lead document
+ * @returns {{ updates: Object, hasChanges: boolean }}
+ */
+function buildUpdateFromMapped(mapped, existing) {
+  const updates = {};
+
+  // Updatable string fields: only update when the incoming value is non-empty
+  // and differs from what is already stored.
+  const stringFields = [
+    'name', 'number', 'remark', 'serviceType', 'propertyType',
+    'locality', 'configuration', 'price', 'buildingName', 'address',
+    'requirement', 'budget', 'stage', 'temperature', 'leadFrom'
+  ];
+
+  for (const field of stringFields) {
+    const incoming = mapped[field];
+    if (incoming !== '' && incoming !== null && incoming !== undefined) {
+      if (isChanged(incoming, existing[field])) {
+        updates[field] = incoming;
+      }
+    }
+  }
+
+  // Date field: only update when incoming parsed date is valid and differs.
+  // We skip the date if parseDate returned "today" as a fallback (meaning the
+  // cell was absent), since today's date is never meaningful as an update.
+  if (mapped.date instanceof Date && !isNaN(mapped.date.getTime())) {
+    const incomingStr = mapped.date.toISOString().slice(0, 10);
+    const existingStr = existing.date
+      ? new Date(existing.date).toISOString().slice(0, 10)
+      : '';
+    if (incomingStr !== existingStr) {
+      updates.date = mapped.date;
+    }
+  }
+
+  // lastContacted: only update when explicitly provided (non-null in mapped)
+  if (mapped.lastContacted !== null && mapped.lastContacted !== undefined) {
+    const incomingStr = mapped.lastContacted.toISOString().slice(0, 10);
+    const existingStr = existing.lastContacted
+      ? new Date(existing.lastContacted).toISOString().slice(0, 10)
+      : '';
+    if (incomingStr !== existingStr) {
+      updates.lastContacted = mapped.lastContacted;
+    }
+  }
+
+  return { updates, hasChanges: Object.keys(updates).length > 0 };
+}
+
+/**
  * POST /api/leads/import
- * Handles bulk Excel lead import.
- * 
- * Parses uploaded .xlsx file buffer, maps rows to Lead fields,
- * validates each row, detects duplicates (against DB and intra-file),
- * and bulk-inserts valid leads.
- * 
- * Requirements: 2.4, 2.5, 2.6, 3.1, 3.2, 5.1, 5.2, 5.3, 5.4, 5.5, 5.6,
- *              8.1, 8.2, 8.3, 9.1, 9.2, 9.3, 9.4
+ *
+ * Smart import with upsert behaviour:
+ *   NEW lead         → created (counted in `imported`)
+ *   EXISTING, changed  → updated in-place (counted in `updated`)
+ *   EXISTING, unchanged → skipped (counted in `unchanged`)
+ *   Duplicate row in same file → skipped (counted in `fileDuplicates`)
+ *   Invalid row      → skipped (counted in `invalid`)
+ *
+ * Matching key: normalized phone number (from normalizePhone).
+ * Ownership / assignment fields are NEVER overwritten.
+ * Empty Excel cells NEVER overwrite existing data.
  */
 const importLeads = async (req, res, next) => {
   try {
-    // Check if file was provided
     if (!req.file) {
       return res.status(400).json({
         success: false,
@@ -26,7 +104,6 @@ const importLeads = async (req, res, next) => {
       });
     }
 
-    // Parse Excel from buffer - wrap in try/catch for corrupted files
     let workbook;
     try {
       workbook = XLSX.read(req.file.buffer, { type: 'buffer' });
@@ -42,10 +119,7 @@ const importLeads = async (req, res, next) => {
     const sheet = workbook.Sheets[sheetName];
     const rows = XLSX.utils.sheet_to_json(sheet);
 
-    // Validate that the file follows the official CRM Excel format.
-    // We read the header row directly (header: 1) and trim whitespace so a file
-    // with stray spaces in headers still validates, while an unrelated file
-    // (missing the essential lead columns) is rejected with a clear message.
+    // Header validation
     const headerMatrix = XLSX.utils.sheet_to_json(sheet, { header: 1 });
     const rawHeaders = Array.isArray(headerMatrix[0]) ? headerMatrix[0] : [];
     const headers = rawHeaders.map(h => String(h == null ? '' : h).trim());
@@ -64,51 +138,89 @@ const importLeads = async (req, res, next) => {
       });
     }
 
-    const adminUserId = req.user.userId;
-    const duplicateDetails = [];
-    const invalidDetails = [];
-    const validLeads = [];
+    const importingUserId = req.user.userId;
 
-    // Get all existing phone numbers for duplicate detection
-    const existingLeads = await Lead.find({}, { number: 1 });
-    const existingNumbers = new Set(existingLeads.map(l => l.number));
+    // Fetch ALL existing leads (number + full document) in one query so we can
+    // do upsert decisions without N+1 round-trips.
+    const existingLeads = await Lead.find({});
+    const existingByNumber = new Map(existingLeads.map(l => [l.number, l]));
+
+    // Counters and detail arrays for the response
+    let imported = 0;
+    let updated  = 0;
+    let unchanged = 0;
+    const fileDuplicateDetails = [];
+    const invalidDetails = [];
+    const updatedDetails = [];
     const seenInFile = new Set();
 
-    for (let i = 0; i < rows.length; i++) {
-      const rowNum = i + 2; // +2 for header row + 1-based index
-      const mapped = mapExcelRow(rows[i], adminUserId);
+    // Collect bulk-insert candidates (new leads)
+    const toInsert = [];
 
-      // Validate row
+    // Collect update operations (existing leads that changed)
+    const updateOps = [];
+
+    for (let i = 0; i < rows.length; i++) {
+      const rowNum = i + 2;
+      const mapped = mapExcelRow(rows[i], importingUserId);
+
+      // Basic validation (name + phone)
       const validation = validateRow(mapped);
       if (!validation.valid) {
-        invalidDetails.push({ row: rowNum, name: mapped.name, reason: validation.reason });
+        invalidDetails.push({
+          row: rowNum,
+          name: mapped.name || '(blank)',
+          reason: validation.reason
+        });
         continue;
       }
 
-      // Duplicate detection: database
-      if (existingNumbers.has(mapped.number)) {
-        duplicateDetails.push({ row: rowNum, name: mapped.name, number: mapped.number });
+      const phone = mapped.number;
+
+      // Intra-file duplicate: same phone appeared earlier in this upload
+      if (seenInFile.has(phone)) {
+        fileDuplicateDetails.push({ row: rowNum, name: mapped.name, number: phone });
         continue;
       }
+      seenInFile.add(phone);
 
-      // Duplicate detection: within same file
-      if (seenInFile.has(mapped.number)) {
-        duplicateDetails.push({ row: rowNum, name: mapped.name, number: mapped.number });
-        continue;
+      const existing = existingByNumber.get(phone);
+
+      if (!existing) {
+        // ── Scenario A: new lead ──────────────────────────────────────────
+        // If date was absent in the Excel row, remove it so the Lead model's
+        // default (Date.now) applies rather than storing null/epoch.
+        const leadData = { ...mapped };
+        if (leadData.date == null) {
+          delete leadData.date;
+        }
+        toInsert.push(leadData);
+      } else {
+        // ── Scenario B/C: lead already exists ────────────────────────────
+        const { updates, hasChanges } = buildUpdateFromMapped(mapped, existing);
+
+        if (hasChanges) {
+          // Scenario B: data changed → update
+          updateOps.push({ id: existing._id, updates });
+          updatedDetails.push({
+            row: rowNum,
+            name: mapped.name,
+            number: phone,
+            fields: Object.keys(updates)
+          });
+        } else {
+          // Scenario C: nothing changed → skip silently
+          unchanged++;
+        }
       }
-
-      seenInFile.add(mapped.number);
-      validLeads.push(mapped);
     }
 
-    // Bulk insert with ordered: false for partial failure resilience
-    let imported = 0;
-    if (validLeads.length > 0) {
+    // ── Execute new lead inserts ──────────────────────────────────────────
+    if (toInsert.length > 0) {
       try {
-        const result = await Lead.insertMany(validLeads, { ordered: false });
+        const result = await Lead.insertMany(toInsert, { ordered: false });
         imported = result.length;
       } catch (err) {
-        // BulkWriteError: some succeeded, some failed
         if (err.insertedDocs) {
           imported = err.insertedDocs.length;
         } else if (err.result && err.result.nInserted) {
@@ -117,18 +229,37 @@ const importLeads = async (req, res, next) => {
       }
     }
 
+    // ── Execute updates one-by-one (safe; never touches ownership fields) ─
+    for (const op of updateOps) {
+      try {
+        await Lead.findByIdAndUpdate(op.id, { $set: op.updates });
+        updated++;
+      } catch (err) {
+        // Count as invalid if the update failed
+        invalidDetails.push({
+          row: '?',
+          name: '?',
+          reason: `Update failed for lead ${op.id}: ${err.message}`
+        });
+      }
+    }
+
     res.status(200).json({
       success: true,
       message: 'Import completed',
       totalRows: rows.length,
       imported,
-      duplicates: duplicateDetails.length,
+      updated,
+      unchanged,
+      // Keep 'duplicates' in the response as the total of intra-file duplicates
+      // (backward-compatible key name used by the frontend modal)
+      duplicates: fileDuplicateDetails.length,
       invalid: invalidDetails.length,
-      duplicateDetails,
+      duplicateDetails: fileDuplicateDetails,
+      updatedDetails,
       invalidDetails
     });
   } catch (error) {
-    // Handle multer errors (e.g., file size limit)
     if (error instanceof multer.MulterError) {
       if (error.code === 'LIMIT_FILE_SIZE') {
         return res.status(400).json({

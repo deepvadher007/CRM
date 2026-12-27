@@ -8,10 +8,14 @@ const { normalizePhone } = require('./phoneNormalizer');
  * @returns {Object} Mapped lead data
  */
 function mapExcelRow(row, adminUserId) {
+  // Use parseDateOrNull so an absent Lead Date cell stays null rather than
+  // becoming today's date. If null, the Lead model's default (Date.now) applies
+  // only on creation, not on upsert updates.
+  const parsedDate = parseDateOrNull(row['Lead Date']);
   return {
     name: (row['Lead Name'] || '').toString().trim(),
     number: normalizePhone(row['Lead Phone Number']),
-    date: parseDate(row['Lead Date']),
+    date: parsedDate,            // null when absent; handled by importController
     remark: (row['Notes'] || '').toString().trim(),
     serviceType: (row['Service Type'] || '').toString().trim(),
     propertyType: (row['Property Type'] || '').toString().trim(),
@@ -20,8 +24,6 @@ function mapExcelRow(row, adminUserId) {
     price: (row['Price'] || '').toString().trim(),
     buildingName: (row['Building/Project Name'] || '').toString().trim(),
     address: (row['Address'] || '').toString().trim(),
-    // Real-estate fields (optional in the sheet; default to empty/null so
-    // existing files without these columns keep importing successfully).
     requirement: (row['Requirement'] || '').toString().trim(),
     budget: (row['Budget'] || '').toString().trim(),
     stage: (row['Stage'] || '').toString().trim(),
@@ -194,4 +196,50 @@ function parseDate(raw) {
   return new Date();
 }
 
-module.exports = { mapExcelRow, parseDate, parseOptionalDate, normalizeTemperature, excelSerialToDate };
+/**
+ * Parses a date value and returns a UTC-midnight Date, or null if the input is
+ * absent or unparseable. Used in import context where a missing cell must stay
+ * empty rather than defaulting to today.
+ *
+ * Supports the same formats as parseDate.
+ */
+function parseDateOrNull(raw) {
+  if (!raw && raw !== 0) return null;
+
+  if (raw instanceof Date) {
+    if (isNaN(raw.getTime())) return null;
+    return utcDate(raw.getUTCFullYear(), raw.getUTCMonth(), raw.getUTCDate());
+  }
+
+  if (typeof raw === 'number') {
+    if (raw >= 1 && raw <= 2958465) return excelSerialToDate(raw);
+    return null; // out-of-range → null, not today
+  }
+
+  const str = String(raw).trim();
+  if (!str) return null;
+
+  // DD/MM/YYYY or DD-MM-YYYY
+  const dmyMatch = str.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+  if (dmyMatch) {
+    const [, day, month, year] = dmyMatch;
+    const d = utcDate(Number(year), Number(month) - 1, Number(day));
+    if (!isNaN(d.getTime())) return d;
+  }
+
+  // YYYY-MM-DD (ISO date-only)
+  const isoMatch = str.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (isoMatch) {
+    const [, year, month, day] = isoMatch;
+    const d = utcDate(Number(year), Number(month) - 1, Number(day));
+    if (!isNaN(d.getTime())) return d;
+  }
+
+  // Native parse fallback
+  const fallback = new Date(str);
+  if (!isNaN(fallback.getTime())) return fallback;
+
+  return null; // invalid string → null, not today
+}
+
+module.exports = { mapExcelRow, parseDate, parseDateOrNull, parseOptionalDate, normalizeTemperature, excelSerialToDate };

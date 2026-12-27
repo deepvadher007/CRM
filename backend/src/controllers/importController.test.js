@@ -572,28 +572,29 @@ describe('Import Controller - Integration Tests', () => {
     });
   });
 
-  describe('6. Duplicate detection: rows matching existing DB records are skipped', () => {
-    it('should skip rows whose phone numbers already exist in the database', async () => {
+  describe('6. Existing lead match: updated when data differs', () => {
+    it('should update an existing lead when the Excel row contains new information', async () => {
       const adminId = new mongoose.Types.ObjectId().toString();
       const token = generateToken(adminId);
 
-      // Pre-seed an existing lead in the DB
+      // Pre-seed an existing lead with no remark
       await Lead.create({
         name: 'Existing Lead',
         number: '9876543210',
         user: adminId,
         createdBy: adminId,
         status: 'CNR',
-        leadSource: 'Own User'
+        leadSource: 'Own User',
+        remark: ''
       });
 
-      // Upload a file with one matching number and one new number
+      // Upload a file: one matching number (with new remark) and one brand-new lead
       const rows = [
         {
-          'Lead Name': 'Duplicate Person',
+          'Lead Name': 'Existing Lead',
           'Lead Phone Number': '9876543210',
           'Lead Date': '10/03/2024',
-          'Notes': 'Should be skipped'
+          'Notes': 'Updated remark from import'
         },
         {
           'Lead Name': 'New Person',
@@ -611,33 +612,84 @@ describe('Import Controller - Integration Tests', () => {
         .attach('file', buffer, 'leads.xlsx');
 
       expect(response.status).toBe(200);
-      expect(response.body.imported).toBe(1);
-      expect(response.body.duplicates).toBe(1);
-      expect(response.body.duplicateDetails).toHaveLength(1);
-      expect(response.body.duplicateDetails[0].number).toBe('9876543210');
+      expect(response.body.imported).toBe(1);    // 1 new
+      expect(response.body.updated).toBe(1);     // 1 updated
+      expect(response.body.duplicates).toBe(0);  // no intra-file duplicates
+      expect(response.body.totalRows).toBe(2);
 
-      // Verify only 2 leads total (1 pre-existing + 1 newly imported)
+      // Verify the existing lead was updated, not duplicated
       const allLeads = await Lead.find({});
-      expect(allLeads.length).toBe(2);
+      expect(allLeads.length).toBe(2);  // still 2 total, no extra document
+      const updatedLead = allLeads.find(l => l.number === '9876543210');
+      expect(updatedLead.remark).toBe('Updated remark from import');
+      // Protected fields must NOT have changed
+      expect(updatedLead.status).toBe('CNR');
+      expect(updatedLead.leadSource).toBe('Own User');
     });
   });
 
-  describe('7. Zero-import scenario: all rows are duplicates/invalid → 200 with imported=0', () => {
-    it('should return 200 with imported=0 when all rows are invalid or duplicates', async () => {
+  describe('6b. Existing lead match: skipped when data is identical', () => {
+    it('should count as unchanged when the Excel row matches the existing record', async () => {
       const adminId = new mongoose.Types.ObjectId().toString();
       const token = generateToken(adminId);
 
-      // Pre-seed an existing lead
+      // Pre-seed lead with remark already matching what the Excel file contains
+      await Lead.create({
+        name: 'Same Lead',
+        number: '9876543210',
+        user: adminId,
+        createdBy: adminId,
+        status: 'CNR',
+        leadSource: 'Own User',
+        remark: 'Already here'
+      });
+
+      const rows = [
+        {
+          'Lead Name': 'Same Lead',
+          'Lead Phone Number': '9876543210',
+          // Notes is absent → empty string in mapExcelRow → no change triggered
+        }
+      ];
+
+      const buffer = createExcelBuffer(rows);
+
+      const response = await request(app)
+        .post('/api/leads/import')
+        .set('Authorization', `Bearer ${token}`)
+        .attach('file', buffer, 'leads.xlsx');
+
+      expect(response.status).toBe(200);
+      expect(response.body.imported).toBe(0);
+      expect(response.body.updated).toBe(0);
+      expect(response.body.unchanged).toBe(1);
+      expect(response.body.duplicates).toBe(0);
+
+      // DB still has exactly 1 lead and it's unchanged
+      const allLeads = await Lead.find({});
+      expect(allLeads.length).toBe(1);
+      expect(allLeads[0].remark).toBe('Already here');
+    });
+  });
+
+  describe('7. Zero-import scenario: all rows are invalid or unchanged → 200 with imported=0', () => {
+    it('should return 200 with imported=0 when all rows are invalid or unchanged', async () => {
+      const adminId = new mongoose.Types.ObjectId().toString();
+      const token = generateToken(adminId);
+
+      // Pre-seed an existing lead with no remark so an empty-Notes Excel row
+      // triggers no change and is counted as unchanged, not updated.
       await Lead.create({
         name: 'Existing Lead',
         number: '5555555555',
         user: adminId,
         createdBy: adminId,
         status: 'CNR',
-        leadSource: 'Own User'
+        leadSource: 'Own User',
+        remark: ''
       });
 
-      // File with: 1 invalid (no name), 1 invalid (bad phone), 1 duplicate
+      // File with: 1 invalid (no name), 1 invalid (bad phone), 1 unchanged match
       const rows = [
         {
           'Lead Name': '',
@@ -650,9 +702,9 @@ describe('Import Controller - Integration Tests', () => {
           'Notes': 'Invalid - short phone'
         },
         {
-          'Lead Name': 'Duplicate',
-          'Lead Phone Number': '5555555555',
-          'Notes': 'Already in DB'
+          // No Notes cell → remark maps to '' which equals existing '' → unchanged
+          'Lead Name': 'Existing Lead',
+          'Lead Phone Number': '5555555555'
         }
       ];
 
@@ -666,18 +718,20 @@ describe('Import Controller - Integration Tests', () => {
       expect(response.status).toBe(200);
       expect(response.body.success).toBe(true);
       expect(response.body.imported).toBe(0);
+      expect(response.body.updated).toBe(0);
+      expect(response.body.unchanged).toBe(1);
       expect(response.body.invalid).toBe(2);
-      expect(response.body.duplicates).toBe(1);
+      expect(response.body.duplicates).toBe(0);  // no intra-file duplicates
       expect(response.body.totalRows).toBe(3);
     });
   });
 
-  describe('8. Existing leads unchanged after import (Property 3 check)', () => {
-    it('should not modify any existing leads in the database after import', async () => {
+  describe('8. Empty Excel cells preserve existing data (no-overwrite rule)', () => {
+    it('should not overwrite existing field values with empty Excel cells', async () => {
       const adminId = new mongoose.Types.ObjectId().toString();
       const token = generateToken(adminId);
 
-      // Pre-seed existing leads
+      // Pre-seed existing leads with meaningful data
       const existingLeadsData = [
         {
           name: 'Lead One',
@@ -704,23 +758,15 @@ describe('Import Controller - Integration Tests', () => {
       ];
 
       const createdLeads = await Lead.insertMany(existingLeadsData);
-      const snapshotBefore = createdLeads.map(l => ({
-        id: l._id.toString(),
-        name: l.name,
-        number: l.number,
-        status: l.status,
-        leadSource: l.leadSource,
-        remark: l.remark,
-        serviceType: l.serviceType,
-        propertyType: l.propertyType
-      }));
 
-      // Upload a file: one row duplicates '1111111111', two new leads
+      // Upload a file: one row matches '1111111111' but has NO Notes/fields
+      // → should NOT overwrite the existing remark or any other field.
       const rows = [
         {
-          'Lead Name': 'Should Be Skipped',
-          'Lead Phone Number': '1111111111',
-          'Notes': 'Duplicate of Lead One'
+          // All optional fields absent → no changes should be detected
+          'Lead Name': 'Lead One',       // same as existing → no change
+          'Lead Phone Number': '1111111111'
+          // No Notes, Service Type, etc. → empty strings → no overwrite
         },
         {
           'Lead Name': 'New Lead A',
@@ -743,36 +789,191 @@ describe('Import Controller - Integration Tests', () => {
 
       expect(response.status).toBe(200);
       expect(response.body.imported).toBe(2);
-      expect(response.body.duplicates).toBe(1);
+      // The '1111111111' row had no meaningful changes so it must be unchanged
+      expect(response.body.unchanged).toBe(1);
+      expect(response.body.updated).toBe(0);
 
-      // Re-fetch the original leads and verify they are unchanged
-      const snapshotAfter = await Promise.all(
-        snapshotBefore.map(async (snap) => {
-          const lead = await Lead.findById(snap.id);
-          return {
-            id: lead._id.toString(),
-            name: lead.name,
-            number: lead.number,
-            status: lead.status,
-            leadSource: lead.leadSource,
-            remark: lead.remark,
-            serviceType: lead.serviceType,
-            propertyType: lead.propertyType
-          };
-        })
-      );
+      // Re-fetch Lead One and verify critical fields are intact
+      const leadOne = await Lead.findOne({ number: '1111111111' });
+      expect(leadOne.remark).toBe('Important client');     // NOT overwritten
+      expect(leadOne.status).toBe('FOLLOW_UP');            // NOT changed
+      expect(leadOne.leadSource).toBe('Investor');         // NOT changed
+      expect(leadOne.serviceType).toBe('Sell');            // NOT overwritten
+      expect(leadOne.propertyType).toBe('Villa');          // NOT overwritten
 
-      // Every existing lead field must be identical
-      for (let i = 0; i < snapshotBefore.length; i++) {
-        expect(snapshotAfter[i]).toEqual(snapshotBefore[i]);
-      }
+      // Re-fetch Lead Two and verify it is completely untouched
+      const leadTwo = await Lead.findOne({ number: '2222222222' });
+      expect(leadTwo.remark).toBe('Deal closed');
+      expect(leadTwo.status).toBe('BOOKED');
 
-      // Total leads should be original 2 + 2 new = 4
+      // Total leads = 2 original + 2 new
       const totalLeads = await Lead.countDocuments();
       expect(totalLeads).toBe(4);
     });
   });
-});
+
+  // ─── New smart-import and date-handling tests ────────────────────────────
+
+  describe('9. Intra-file duplicate rows: same phone appears twice in one upload', () => {
+    it('should process first occurrence and skip subsequent duplicate rows from same file', async () => {
+      const adminId = new mongoose.Types.ObjectId().toString();
+      const token = generateToken(adminId);
+
+      const rows = [
+        { 'Lead Name': 'First', 'Lead Phone Number': '7777777777', 'Notes': 'First row' },
+        { 'Lead Name': 'Second', 'Lead Phone Number': '7777777777', 'Notes': 'Second row - same phone' }
+      ];
+
+      const buffer = createExcelBuffer(rows);
+      const response = await request(app)
+        .post('/api/leads/import')
+        .set('Authorization', `Bearer ${token}`)
+        .attach('file', buffer, 'leads.xlsx');
+
+      expect(response.status).toBe(200);
+      expect(response.body.imported).toBe(1);
+      expect(response.body.duplicates).toBe(1);  // 1 intra-file dup
+      const lead = await Lead.findOne({ number: '7777777777' });
+      expect(lead.remark).toBe('First row');  // first occurrence wins
+    });
+  });
+
+  describe('10. Ownership protection: assignedTo/assignedBy not overwritten by import', () => {
+    it('should never change ownership or assignment fields when updating a lead', async () => {
+      const adminId = new mongoose.Types.ObjectId().toString();
+      const agentId = new mongoose.Types.ObjectId().toString();
+      const token = generateToken(adminId);
+
+      await Lead.create({
+        name: 'Assigned Lead',
+        number: '8888888888',
+        user: adminId,
+        createdBy: adminId,
+        assignedTo: agentId,
+        assignedBy: adminId,
+        status: 'FOLLOW_UP',
+        leadSource: 'Own User',
+        remark: ''
+      });
+
+      const rows = [
+        { 'Lead Name': 'Assigned Lead', 'Lead Phone Number': '8888888888', 'Notes': 'Updated by import' }
+      ];
+      const buffer = createExcelBuffer(rows);
+      const response = await request(app)
+        .post('/api/leads/import')
+        .set('Authorization', `Bearer ${token}`)
+        .attach('file', buffer, 'leads.xlsx');
+
+      expect(response.status).toBe(200);
+      expect(response.body.updated).toBe(1);
+
+      const lead = await Lead.findOne({ number: '8888888888' });
+      expect(lead.remark).toBe('Updated by import');           // updated
+      expect(lead.assignedTo.toString()).toBe(agentId.toString()); // preserved
+      expect(lead.assignedBy.toString()).toBe(adminId.toString()); // preserved
+      expect(lead.status).toBe('FOLLOW_UP');                   // preserved
+      expect(lead.leadSource).toBe('Own User');                // preserved
+    });
+  });
+
+  describe('11. Date handling: DD/MM/YYYY imported correctly', () => {
+    it('should parse DD/MM/YYYY lead dates without corruption', async () => {
+      const adminId = new mongoose.Types.ObjectId().toString();
+      const token = generateToken(adminId);
+
+      const rows = [{ 'Lead Name': 'Date Test', 'Lead Phone Number': '6666666661', 'Lead Date': '05/02/2004' }];
+      const buffer = createExcelBuffer(rows);
+      const response = await request(app)
+        .post('/api/leads/import')
+        .set('Authorization', `Bearer ${token}`)
+        .attach('file', buffer, 'leads.xlsx');
+
+      expect(response.status).toBe(200);
+      expect(response.body.imported).toBe(1);
+      const lead = await Lead.findOne({ number: '6666666661' });
+      expect(new Date(lead.date).getUTCFullYear()).toBe(2004);
+      expect(new Date(lead.date).getUTCMonth()).toBe(1); // February = 1
+      expect(new Date(lead.date).getUTCDate()).toBe(5);
+    });
+  });
+
+  describe('12. Date handling: DD-MM-YYYY imported correctly', () => {
+    it('should parse DD-MM-YYYY lead dates without corruption', async () => {
+      const adminId = new mongoose.Types.ObjectId().toString();
+      const token = generateToken(adminId);
+
+      const rows = [{ 'Lead Name': 'Date Test 2', 'Lead Phone Number': '6666666662', 'Lead Date': '05-02-2004' }];
+      const buffer = createExcelBuffer(rows);
+      const response = await request(app)
+        .post('/api/leads/import')
+        .set('Authorization', `Bearer ${token}`)
+        .attach('file', buffer, 'leads.xlsx');
+
+      expect(response.status).toBe(200);
+      expect(response.body.imported).toBe(1);
+      const lead = await Lead.findOne({ number: '6666666662' });
+      expect(new Date(lead.date).getUTCFullYear()).toBe(2004);
+      expect(new Date(lead.date).getUTCMonth()).toBe(1);
+      expect(new Date(lead.date).getUTCDate()).toBe(5);
+    });
+  });
+
+  describe('13. Date handling: missing lead date uses today, not corrupt value', () => {
+    it('should assign a sensible date (not NaN/epoch/1970) when Lead Date is absent', async () => {
+      const adminId = new mongoose.Types.ObjectId().toString();
+      const token = generateToken(adminId);
+
+      const rows = [{ 'Lead Name': 'No Date', 'Lead Phone Number': '6666666663' }];
+      const buffer = createExcelBuffer(rows);
+      const response = await request(app)
+        .post('/api/leads/import')
+        .set('Authorization', `Bearer ${token}`)
+        .attach('file', buffer, 'leads.xlsx');
+
+      expect(response.status).toBe(200);
+      const lead = await Lead.findOne({ number: '6666666663' });
+      const year = new Date(lead.date).getUTCFullYear();
+      expect(year).toBeGreaterThan(2020); // sensible year (model default = now)
+      expect(year).not.toBe(1970);        // not epoch
+    });
+  });
+
+  describe('14. Repeated import of same file: idempotent after first import', () => {
+    it('should produce imported=N on first run and updated/unchanged=N on second run', async () => {
+      const adminId = new mongoose.Types.ObjectId().toString();
+      const token = generateToken(adminId);
+
+      const rows = [
+        { 'Lead Name': 'Alpha', 'Lead Phone Number': '5100000001', 'Notes': 'Note A' },
+        { 'Lead Name': 'Beta',  'Lead Phone Number': '5100000002', 'Notes': 'Note B' }
+      ];
+      const buffer = createExcelBuffer(rows);
+
+      // First import
+      const r1 = await request(app)
+        .post('/api/leads/import')
+        .set('Authorization', `Bearer ${token}`)
+        .attach('file', buffer, 'leads.xlsx');
+      expect(r1.body.imported).toBe(2);
+      expect(r1.body.updated).toBe(0);
+
+      // Second import of exactly the same file
+      const r2 = await request(app)
+        .post('/api/leads/import')
+        .set('Authorization', `Bearer ${token}`)
+        .attach('file', buffer, 'leads.xlsx');
+      expect(r2.body.imported).toBe(0);
+      expect(r2.body.updated).toBe(0);   // same data → no changes
+      expect(r2.body.unchanged).toBe(2);
+
+      // DB still has exactly 2 leads
+      expect(await Lead.countDocuments()).toBe(2);
+    });
+  });
+
+
+}); // end: Import Controller - Integration Tests
 
 
 /**

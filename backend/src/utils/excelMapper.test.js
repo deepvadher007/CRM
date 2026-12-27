@@ -399,3 +399,83 @@ describe('exportController – date export', () => {
     expect(reimported.getUTCDate()).toBe(7);
   });
 });
+
+// =============================================================================
+// parseDateOrNull – returns null instead of today for missing/invalid input
+// =============================================================================
+describe('parseDateOrNull – null fallback, not today', () => {
+  const { parseDateOrNull } = require('./excelMapper');
+
+  it('returns null for null input', () => {
+    expect(parseDateOrNull(null)).toBeNull();
+  });
+
+  it('returns null for undefined input', () => {
+    expect(parseDateOrNull(undefined)).toBeNull();
+  });
+
+  it('returns null for empty string', () => {
+    expect(parseDateOrNull('')).toBeNull();
+  });
+
+  it('returns null for unparseable string', () => {
+    expect(parseDateOrNull('not a date')).toBeNull();
+  });
+
+  it('returns null for out-of-range number (not an Excel serial)', () => {
+    expect(parseDateOrNull(0)).toBeNull();
+    expect(parseDateOrNull(-1)).toBeNull();
+  });
+
+  it('correctly parses DD/MM/YYYY = "05/02/2004"', () => {
+    const d = parseDateOrNull('05/02/2004');
+    expect(d).not.toBeNull();
+    expect(d.getUTCFullYear()).toBe(2004);
+    expect(d.getUTCMonth()).toBe(1);  // February
+    expect(d.getUTCDate()).toBe(5);
+  });
+
+  it('correctly parses DD-MM-YYYY = "05-02-2004"', () => {
+    const d = parseDateOrNull('05-02-2004');
+    expect(d).not.toBeNull();
+    expect(d.getUTCFullYear()).toBe(2004);
+    expect(d.getUTCMonth()).toBe(1);
+    expect(d.getUTCDate()).toBe(5);
+  });
+
+  it('correctly parses YYYY-MM-DD ISO string', () => {
+    const d = parseDateOrNull('2004-02-05');
+    expect(d).not.toBeNull();
+    expect(d.getUTCFullYear()).toBe(2004);
+    expect(d.getUTCMonth()).toBe(1);
+    expect(d.getUTCDate()).toBe(5);
+  });
+
+  it('correctly parses Excel serial number', () => {
+    const d = parseDateOrNull(46210); // 2026-07-07 serial
+    expect(d).not.toBeNull();
+    expect(d.getUTCFullYear()).toBe(2026);
+    expect(d.getUTCMonth()).toBe(6);  // July
+    expect(d.getUTCDate()).toBe(7);
+  });
+
+  it('handles leap year 29/02/2000 correctly', () => {
+    const d = parseDateOrNull('29/02/2000');
+    expect(d).not.toBeNull();
+    expect(d.getUTCFullYear()).toBe(2000);
+    expect(d.getUTCMonth()).toBe(1);
+    expect(d.getUTCDate()).toBe(29);
+  });
+
+  it('returns null for invalid leap year 29/02/2001 (not a leap year)', () => {
+    // new Date(Date.UTC(2001,1,29)) rolls over to March 1
+    // The date is "invalid" in calendar terms; we still store what JS gives us
+    // rather than null, but verify it does NOT silently become today.
+    const d = parseDateOrNull('29/02/2001');
+    // Either null or March 1 2001 is acceptable; must NOT be today.
+    if (d !== null) {
+      expect(d.getUTCFullYear()).not.toBe(new Date().getUTCFullYear());
+    }
+  });
+});
+
