@@ -10,7 +10,9 @@ const {
   updateLead,
   deleteLead,
   getTodayFollowUps,
-  assignLead
+  assignLead,
+  bulkAssignLeads,
+  assignImportedLeads
 } = require('../controllers/leadController');
 const { importLeads } = require('../controllers/importController');
 const { exportLeads } = require('../controllers/exportController');
@@ -26,6 +28,12 @@ router.get('/export', requireRole('Admin'), exportLeads);
 
 // PUT /api/leads/assign/:leadId - Assign lead to agent (Admin only, must be before /:id route)
 router.put('/assign/:leadId', requireRole('Admin'), assignLead);
+
+// PUT /api/leads/bulk-assign - Bulk assign leads to an agent (Admin only)
+router.put('/bulk-assign', requireRole('Admin'), bulkAssignLeads);
+
+// POST /api/leads/assign-imported - Assign imported leads to an agent (Admin only)
+router.post('/assign-imported', requireRole('Admin'), assignImportedLeads);
 
 // POST /api/leads/import - Bulk import leads from Excel (Admin only)
 router.post('/import', requireRole('Admin'), upload.single('file'), importLeads);

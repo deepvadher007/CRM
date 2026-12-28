@@ -191,3 +191,47 @@
   color: #991b1b;
   font-size: 0.9rem;
 }
+
+/* Send to Agent section inside import result */
+.import-send-to-agent {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid #bbf7d0;
+}
+
+.import-agent-selector {
+  margin-top: 10px;
+}
+
+.import-agent-selector label {
+  display: block;
+  margin-bottom: 8px;
+  font-size: 0.9rem;
+  color: #333;
+}
+
+.import-agent-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.import-agent-row select {
+  flex: 1;
+  min-width: 160px;
+  padding: 6px 10px;
+  border: 1px solid #ccc;
+  border-radius: 4px;
+  font-size: 0.9rem;
+}
+
+.import-assign-result {
+  margin-top: 10px;
+  padding: 8px 12px;
+  background: #dcfce7;
+  border: 1px solid #86efac;
+  border-radius: 4px;
+  font-size: 0.9rem;
+  color: #166534;
+}

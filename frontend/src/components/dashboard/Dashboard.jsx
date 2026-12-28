@@ -46,8 +46,15 @@ const Dashboard = () => {
     agent: '',
     search: '',
     stage: '',
-    temperature: ''
+    temperature: '',
+    service: ''
   });
+  
+  // Bulk selection state (Admin only)
+  const [selectedLeadIds, setSelectedLeadIds] = useState(new Set());
+  const [showBulkAssignModal, setShowBulkAssignModal] = useState(false);
+  const [bulkAssignAgentId, setBulkAssignAgentId] = useState('');
+  const [bulkAssigning, setBulkAssigning] = useState(false);
   
   // Refs for scrolling
   const tableRef = useRef(null);
@@ -64,6 +71,7 @@ const Dashboard = () => {
       if (filters.search) params.append('search', filters.search);
       if (filters.stage) params.append('stage', filters.stage);
       if (filters.temperature) params.append('temperature', filters.temperature);
+      if (filters.service) params.append('service', filters.service);
       
       const response = await api.get(`/api/leads?${params.toString()}`);
       setLeads(response.data.leads || []);
@@ -150,7 +158,8 @@ const Dashboard = () => {
       agent: '',
       search: '',
       stage: '',
-      temperature: ''
+      temperature: '',
+      service: ''
     });
   };
 
@@ -283,6 +292,44 @@ const Dashboard = () => {
       buildingName: ''
     });
     setDuplicateWarning('');
+  };
+
+  // ── Bulk selection helpers (Admin only) ─────────────────────────────────
+  const toggleLeadSelection = (leadId) => {
+    setSelectedLeadIds(prev => {
+      const next = new Set(prev);
+      if (next.has(leadId)) next.delete(leadId);
+      else next.add(leadId);
+      return next;
+    });
+  };
+
+  const toggleSelectAll = () => {
+    if (selectedLeadIds.size === leads.length && leads.length > 0) {
+      setSelectedLeadIds(new Set());
+    } else {
+      setSelectedLeadIds(new Set(leads.map(l => l._id)));
+    }
+  };
+
+  const handleBulkAssign = async () => {
+    if (!bulkAssignAgentId || selectedLeadIds.size === 0) return;
+    setBulkAssigning(true);
+    try {
+      const response = await api.put('/api/leads/bulk-assign', {
+        leadIds: Array.from(selectedLeadIds),
+        agentId: bulkAssignAgentId
+      });
+      setSelectedLeadIds(new Set());
+      setShowBulkAssignModal(false);
+      setBulkAssignAgentId('');
+      setSuccess(`Bulk assignment complete: ${response.data.assigned} lead(s) assigned.`);
+      fetchLeads();
+    } catch (err) {
+      setError(extractErrorMessage(err, 'Bulk assignment failed'));
+    } finally {
+      setBulkAssigning(false);
+    }
   };
 
   // Toggle phone dropdown
@@ -797,12 +844,38 @@ const Dashboard = () => {
               Clear Filters
             </button>
           </div>
+
+          {user?.role === 'Admin' && selectedLeadIds.size > 0 && (
+            <div className="filter-group">
+              <button
+                className="btn btn-primary"
+                onClick={() => { setShowBulkAssignModal(true); }}
+              >
+                👥 Bulk Assign ({selectedLeadIds.size})
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
       {/* All Leads Table */}
       <div className="leads-table-section" ref={tableRef}>
-        <h2>All Leads ({leads.length})</h2>
+        <div className="leads-table-header">
+          <h2>All Leads ({leads.length})</h2>
+          <div className="leads-table-service-filter">
+            <select
+              id="serviceFilter"
+              name="service"
+              value={filters.service}
+              onChange={handleFilterChange}
+              aria-label="Filter by service"
+            >
+              <option value="">All Services</option>
+              <option value="Rent">Rent</option>
+              <option value="Resale">Resale</option>
+            </select>
+          </div>
+        </div>
         {/* Sticky horizontal scrollbar — sits at bottom of visible section.
             Its inner thumb width is kept in sync with the table's scrollWidth
             by the useEffect above. Scrolling either element syncs the other. */}
@@ -813,7 +886,20 @@ const Dashboard = () => {
           <table className="leads-table">
             <thead>
               <tr>
-                <th className="col-actions col-sticky">Actions</th>
+                <th className="col-actions col-sticky">
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    {user?.role === 'Admin' && (
+                      <input
+                        type="checkbox"
+                        title="Select all"
+                        checked={leads.length > 0 && selectedLeadIds.size === leads.length}
+                        onChange={toggleSelectAll}
+                        style={{ cursor: 'pointer' }}
+                      />
+                    )}
+                    Actions
+                  </div>
+                </th>
                 <th>Date</th>
                 <th>Name</th>
                 <th>Number</th>
@@ -845,6 +931,15 @@ const Dashboard = () => {
                 leads.map((lead) => (
                   <tr key={lead._id} id={`lead-${lead._id}`}>
                     <td className="col-actions col-sticky actions-cell">
+                      {user?.role === 'Admin' && (
+                        <input
+                          type="checkbox"
+                          checked={selectedLeadIds.has(lead._id)}
+                          onChange={() => toggleLeadSelection(lead._id)}
+                          onClick={(e) => e.stopPropagation()}
+                          style={{ cursor: 'pointer' }}
+                        />
+                      )}
                       <button className="btn-icon" onClick={() => handleEdit(lead)} title="Edit">
                         ✏️
                       </button>
@@ -961,6 +1056,48 @@ const Dashboard = () => {
         onClose={() => setShowImportModal(false)}
         onImportComplete={() => fetchLeads()}
       />
+
+      {/* Bulk Assign Modal */}
+      {showBulkAssignModal && (
+        <div className="modal-overlay" onClick={() => setShowBulkAssignModal(false)}>
+          <div className="modal-content" onClick={(e) => e.stopPropagation()}>
+            <h2>Bulk Assign Leads</h2>
+            <p style={{ color: 'var(--text-secondary)', marginBottom: '16px' }}>
+              Assign <strong>{selectedLeadIds.size}</strong> selected lead(s) to an agent.
+            </p>
+            <div className="form-group">
+              <label htmlFor="bulkAssignAgent">Select Agent</label>
+              <select
+                id="bulkAssignAgent"
+                value={bulkAssignAgentId}
+                onChange={(e) => setBulkAssignAgentId(e.target.value)}
+                disabled={bulkAssigning}
+              >
+                <option value="">— Select agent —</option>
+                {agents.map(agent => (
+                  <option key={agent._id} value={agent._id}>{agent.name}</option>
+                ))}
+              </select>
+            </div>
+            <div className="modal-actions">
+              <button
+                className="btn btn-primary"
+                onClick={handleBulkAssign}
+                disabled={!bulkAssignAgentId || bulkAssigning}
+              >
+                {bulkAssigning ? 'Assigning...' : 'Assign'}
+              </button>
+              <button
+                className="btn btn-secondary"
+                onClick={() => { setShowBulkAssignModal(false); setBulkAssignAgentId(''); }}
+                disabled={bulkAssigning}
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

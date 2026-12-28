@@ -1,4 +1,4 @@
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useEffect } from 'react';
 import * as XLSX from 'xlsx';
 import api from '../../services/api';
 import { extractErrorMessage } from '../../utils/errorHandler';
@@ -11,18 +11,47 @@ const ImportLeadsModal = ({ isOpen, onClose, onImportComplete }) => {
   const [result, setResult] = useState(null);
   const [error, setError] = useState(null);
 
+  // Send-to-Agent state
+  const [agents, setAgents] = useState([]);
+  const [selectedAgent, setSelectedAgent] = useState('');
+  const [sendingToAgent, setSendingToAgent] = useState(false);
+  const [assignResult, setAssignResult] = useState(null);
+  const [assignError, setAssignError] = useState(null);
+  const [showAgentSelector, setShowAgentSelector] = useState(false);
+
+  // Fetch agents when modal opens
+  useEffect(() => {
+    if (!isOpen) return;
+    api.get('/api/auth/agents')
+      .then(res => {
+        const list = res.data.agents || [];
+        const byId = new Map();
+        list.forEach(a => { if (a && a._id && !byId.has(a._id)) byId.set(a._id, a); });
+        setAgents(Array.from(byId.values()));
+      })
+      .catch(() => setAgents([]));
+  }, [isOpen]);
+
   const resetState = useCallback(() => {
     setFile(null);
     setPreview(null);
     setImporting(false);
     setResult(null);
     setError(null);
+    setSelectedAgent('');
+    setSendingToAgent(false);
+    setAssignResult(null);
+    setAssignError(null);
+    setShowAgentSelector(false);
   }, []);
 
   const handleFileChange = (e) => {
     const selectedFile = e.target.files[0];
     setError(null);
     setResult(null);
+    setAssignResult(null);
+    setAssignError(null);
+    setShowAgentSelector(false);
 
     if (!selectedFile) {
       setFile(null);
@@ -87,8 +116,38 @@ const ImportLeadsModal = ({ isOpen, onClose, onImportComplete }) => {
     }
   };
 
+  // All affected lead IDs from the import
+  const allImportedLeadIds = result
+    ? [
+        ...(result.importedIds || []),
+        ...(result.updatedIds || []),
+        ...(result.unchangedIds || [])
+      ]
+    : [];
+
+  const handleSendToAgent = async () => {
+    if (!selectedAgent || allImportedLeadIds.length === 0) return;
+
+    setSendingToAgent(true);
+    setAssignError(null);
+    setAssignResult(null);
+
+    try {
+      const response = await api.post('/api/leads/assign-imported', {
+        leadIds: allImportedLeadIds,
+        agentId: selectedAgent
+      });
+      setAssignResult(response.data);
+      setShowAgentSelector(false);
+    } catch (err) {
+      setAssignError(extractErrorMessage(err, 'Failed to assign leads to agent.'));
+    } finally {
+      setSendingToAgent(false);
+    }
+  };
+
   const handleClose = () => {
-    const leadsWereImported = result && result.imported > 0;
+    const leadsWereImported = result && (result.imported > 0 || result.updated > 0);
     resetState();
     if (leadsWereImported) {
       onImportComplete();
@@ -171,6 +230,67 @@ const ImportLeadsModal = ({ isOpen, onClose, onImportComplete }) => {
             <p>⚠️ <strong>Duplicate rows in file:</strong> {result.duplicates}</p>
             <p>❌ <strong>Invalid rows:</strong> {result.invalid}</p>
             <p><strong>Total rows processed:</strong> {result.totalRows}</p>
+
+            {/* Send to Agent section */}
+            {allImportedLeadIds.length > 0 && agents.length > 0 && !assignResult && (
+              <div className="import-send-to-agent">
+                {!showAgentSelector ? (
+                  <button
+                    className="btn btn-primary btn-sm"
+                    onClick={() => setShowAgentSelector(true)}
+                    style={{ marginTop: '12px' }}
+                  >
+                    👤 Send to Agent ({allImportedLeadIds.length} leads)
+                  </button>
+                ) : (
+                  <div className="import-agent-selector">
+                    <label htmlFor="import-agent-select">
+                      <strong>Assign {allImportedLeadIds.length} lead(s) to:</strong>
+                    </label>
+                    <div className="import-agent-row">
+                      <select
+                        id="import-agent-select"
+                        value={selectedAgent}
+                        onChange={e => setSelectedAgent(e.target.value)}
+                        disabled={sendingToAgent}
+                      >
+                        <option value="">— Select agent —</option>
+                        {agents.map(a => (
+                          <option key={a._id} value={a._id}>{a.name}</option>
+                        ))}
+                      </select>
+                      <button
+                        className="btn btn-primary btn-sm"
+                        onClick={handleSendToAgent}
+                        disabled={!selectedAgent || sendingToAgent}
+                      >
+                        {sendingToAgent ? 'Assigning...' : 'Confirm'}
+                      </button>
+                      <button
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => { setShowAgentSelector(false); setSelectedAgent(''); }}
+                        disabled={sendingToAgent}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                    {assignError && (
+                      <div className="import-error" style={{ marginTop: '8px' }}>
+                        {assignError}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Assignment result */}
+            {assignResult && (
+              <div className="import-assign-result">
+                ✅ Assigned {assignResult.assigned} lead(s) to agent.
+                {assignResult.failed > 0 && ` (${assignResult.failed} failed)`}
+              </div>
+            )}
           </div>
         )}
 

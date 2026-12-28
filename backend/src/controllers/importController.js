@@ -152,6 +152,9 @@ const importLeads = async (req, res, next) => {
     const fileDuplicateDetails = [];
     const invalidDetails = [];
     const updatedDetails = [];
+    const importedIds = [];   // _ids of newly created leads
+    const updatedIds = [];    // _ids of updated existing leads
+    const unchangedIds = [];  // _ids of unchanged existing leads
     const seenInFile = new Set();
 
     // Collect bulk-insert candidates (new leads)
@@ -211,6 +214,7 @@ const importLeads = async (req, res, next) => {
         } else {
           // Scenario C: nothing changed → skip silently
           unchanged++;
+          unchangedIds.push(existing._id);
         }
       }
     }
@@ -220,9 +224,11 @@ const importLeads = async (req, res, next) => {
       try {
         const result = await Lead.insertMany(toInsert, { ordered: false });
         imported = result.length;
+        result.forEach(doc => importedIds.push(doc._id));
       } catch (err) {
         if (err.insertedDocs) {
           imported = err.insertedDocs.length;
+          err.insertedDocs.forEach(doc => importedIds.push(doc._id));
         } else if (err.result && err.result.nInserted) {
           imported = err.result.nInserted;
         }
@@ -234,6 +240,7 @@ const importLeads = async (req, res, next) => {
       try {
         await Lead.findByIdAndUpdate(op.id, { $set: op.updates });
         updated++;
+        updatedIds.push(op.id);
       } catch (err) {
         // Count as invalid if the update failed
         invalidDetails.push({
@@ -257,7 +264,11 @@ const importLeads = async (req, res, next) => {
       invalid: invalidDetails.length,
       duplicateDetails: fileDuplicateDetails,
       updatedDetails,
-      invalidDetails
+      invalidDetails,
+      // ID arrays for "Send to Agent" feature
+      importedIds: importedIds.map(id => id.toString()),
+      updatedIds: updatedIds.map(id => id.toString()),
+      unchangedIds: unchangedIds.map(id => id.toString())
     });
   } catch (error) {
     if (error instanceof multer.MulterError) {

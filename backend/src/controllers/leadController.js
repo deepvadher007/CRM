@@ -76,7 +76,7 @@ const createLead = async (req, res, next) => {
  */
 const getAllLeads = async (req, res, next) => {
   try {
-    const { status, leadSource, agent, search, stage, temperature } = req.query;
+    const { status, leadSource, agent, search, stage, temperature, service } = req.query;
     
     // Build base query
     let query = {};
@@ -111,6 +111,11 @@ const getAllLeads = async (req, res, next) => {
     // Temperature filter (new)
     if (temperature) {
       query.temperature = temperature;
+    }
+
+    // Service filter (serviceType field, case-insensitive)
+    if (service) {
+      query.serviceType = { $regex: `^${service}$`, $options: 'i' };
     }
     
     // Search by name or phone (case insensitive)
@@ -308,6 +313,129 @@ const getTodayFollowUps = async (req, res, next) => {
 };
 
 /**
+ * Bulk assign multiple leads to an agent (Admin only)
+ * PUT /api/leads/bulk-assign
+ * Body: { leadIds: string[], agentId: string }
+ */
+const bulkAssignLeads = async (req, res, next) => {
+  try {
+    const { leadIds, agentId } = req.body;
+
+    if (!Array.isArray(leadIds) || leadIds.length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'leadIds must be a non-empty array'
+      });
+    }
+
+    if (typeof agentId !== 'string' || !agentId.trim()) {
+      return res.status(400).json({
+        success: false,
+        message: 'agentId is required'
+      });
+    }
+
+    // Validate each leadId is a valid ObjectId
+    const validIds = leadIds.filter(id => mongoose.isValidObjectId(id));
+    if (validIds.length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'No valid lead IDs provided'
+      });
+    }
+
+    let assigned = 0;
+    let failed = 0;
+
+    for (const id of validIds) {
+      try {
+        const result = await Lead.findByIdAndUpdate(
+          id,
+          { assignedTo: agentId, assignedBy: req.user.userId },
+          { new: false }
+        );
+        if (result) {
+          assigned++;
+        } else {
+          failed++;
+        }
+      } catch {
+        failed++;
+      }
+    }
+
+    res.status(200).json({
+      success: true,
+      message: `Bulk assignment complete`,
+      assigned,
+      failed,
+      total: validIds.length
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * Assign a list of imported leads to an agent (Admin only)
+ * POST /api/leads/assign-imported
+ * Body: { leadIds: string[], agentId: string }
+ */
+const assignImportedLeads = async (req, res, next) => {
+  try {
+    const { leadIds, agentId } = req.body;
+
+    if (!Array.isArray(leadIds) || leadIds.length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'leadIds must be a non-empty array'
+      });
+    }
+
+    if (typeof agentId !== 'string' || !agentId.trim()) {
+      return res.status(400).json({
+        success: false,
+        message: 'agentId is required'
+      });
+    }
+
+    const validIds = leadIds.filter(id => mongoose.isValidObjectId(id));
+
+    let assigned = 0;
+    let failed = 0;
+
+    for (const id of validIds) {
+      try {
+        const result = await Lead.findByIdAndUpdate(
+          id,
+          { assignedTo: agentId, assignedBy: req.user.userId },
+          { new: false }
+        );
+        if (result) {
+          assigned++;
+        } else {
+          failed++;
+        }
+      } catch {
+        failed++;
+      }
+    }
+
+    // IDs that were invalid format count as failed
+    failed += leadIds.length - validIds.length;
+
+    res.status(200).json({
+      success: true,
+      message: 'Assignment complete',
+      assigned,
+      failed
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
  * Assign a lead to an agent (Admin only, enforced at route level)
  * PUT /api/leads/assign/:leadId
  */
@@ -358,5 +486,7 @@ module.exports = {
   updateLead,
   deleteLead,
   getTodayFollowUps,
-  assignLead
+  assignLead,
+  bulkAssignLeads,
+  assignImportedLeads
 };

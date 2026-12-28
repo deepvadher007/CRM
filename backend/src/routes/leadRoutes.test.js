@@ -30,7 +30,9 @@ jest.mock('../controllers/leadController', () => ({
   updateLead: jest.fn((req, res) => res.status(200).json({ success: true })),
   deleteLead: jest.fn((req, res) => res.status(200).json({ success: true })),
   getTodayFollowUps: jest.fn((req, res) => res.status(200).json({ success: true, leads: [] })),
-  assignLead: jest.fn((req, res) => res.status(200).json({ success: true, lead: {} }))
+  assignLead: jest.fn((req, res) => res.status(200).json({ success: true, lead: {} })),
+  bulkAssignLeads: jest.fn((req, res) => res.status(200).json({ success: true, assigned: 0, failed: 0, total: 0 })),
+  assignImportedLeads: jest.fn((req, res) => res.status(200).json({ success: true, assigned: 0, failed: 0 }))
 }));
 
 const { verifyToken } = require('../middleware/auth');
